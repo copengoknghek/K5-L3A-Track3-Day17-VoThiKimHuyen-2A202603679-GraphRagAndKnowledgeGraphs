@@ -36,16 +36,17 @@ def _systems() -> dict:
 
 
 def load_questions() -> list[dict]:
-    return json.loads((config.DATA / "questions.json").read_text())
-
+    return json.loads((config.DATA / "questions.json").read_text(encoding="utf-8"))
 
 # --------------------------------------------------------------------------- metrics
 def page_recall(pages: list[str], gold: list[str]) -> float | None:
     """Fraction of gold pages that appear in `pages`. None when there are no gold pages
     (unanswerable questions), so they do not distort the average."""
     # Part 7 — TODO: recall over gold pages, None for empty gold
-    raise NotImplementedError("TODO(Part 7): recall over gold pages, None for empty gold")
-
+    if not gold:
+        return None
+    gold_set = set(gold)
+    return len(set(pages) & gold_set) / len(gold_set)
 
 JUDGE_SYSTEM = """You grade answers about a software SDK against a reference answer.
 Reply with one JSON object: {"score": 0 | 0.5 | 1, "reason": "<one sentence>"}.
@@ -65,8 +66,27 @@ def judge(q: dict, answer: str) -> dict:
     Shortcut without an LLM call: for an unanswerable question, an answer containing ABSTAIN
     scores 1. Clamp anything unexpected to the nearest allowed value."""
     # Part 7 — TODO: abstention shortcut, prompt, parse, clamp
-    raise NotImplementedError("TODO(Part 7): abstention shortcut, prompt, parse, clamp")
+    if q.get("type") == "unanswerable" and ABSTAIN in (answer or "").lower():
+        return {"score": 1.0, "reason": "abstained"}
 
+    exp = q.get("expected", "")
+    ref = "; ".join(exp) if isinstance(exp, list) else str(exp)
+    prompt = (
+        f"Question: {q.get('question', '')}\n\n"
+        f"Reference answer: {ref}\n\n"
+        f"Candidate answer: {answer or ''}"
+    )
+    raw = llm.chat(prompt, system=JUDGE_SYSTEM, tier="strong", max_tokens=250)
+    data = llm.parse_json(raw, default={})
+    if not isinstance(data, dict):
+        data = {}
+
+    try:
+        s = float(data.get("score", 0.0))
+    except (TypeError, ValueError):
+        s = 0.0
+    score = float(min((0.0, 0.5, 1.0), key=lambda a: abs(a - s)))
+    return {"score": score, "reason": str(data.get("reason", "") or "")}
 
 # --------------------------------------------------------------------------- run
 def run_one(system: str, fn, q: dict) -> dict:
